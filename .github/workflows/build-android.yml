@@ -4,83 +4,114 @@ on:
     workflow_call:
         inputs: {}
     workflow_dispatch:
-        inputs: {}
-    push:
-        branches: [master, main]
-        paths-ignore:
-          - ".github/workflows/build-browser.yml"
+        inputs:
+            force:
+                description: "Build even if a release for the latest tag already exists"
+                type: boolean
+                default: false
     schedule:
-        # On every Sunday 12:00
-        - cron: "0 12 * * 0"
+        - cron: "0 0 * * 0"
 
 permissions:
     contents: write
+    # com.bitwarden:sdk-android is served from GitHub Packages and returns 401
+    # without this; the upstream build workflow grants the same permission.
+    packages: read
+
+concurrency:
+    group: build-android
+    cancel-in-progress: false
 
 defaults:
     run:
         shell: bash
 
+env:
+    # Upstream repository and the tag suffix that identifies the Password Manager
+    # release line. Authenticator releases use "-bwa" and are ignored on purpose.
+    UPSTREAM_REPO: bitwarden/android
+    TAG_SUFFIX: "-bwpm"
+
 jobs:
-    setup:
-        name: Setup
-        runs-on: ubuntu-22.04
+    detect:
+        name: Detect new upstream release
+        runs-on: ubuntu-24.04
         outputs:
-            latest_android_tag: ${{ steps.gen_vars.outputs.latest_android_tag }}
+            tag: ${{ steps.detect.outputs.tag }}
+            should_build: ${{ steps.detect.outputs.should_build }}
+            state: ${{ steps.detect.outputs.state }}
         steps:
-            - name: Check out repo
-              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-            - name: Clone real repo
+            - name: Find latest upstream release
+              id: detect
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  FORCE: ${{ inputs.force || false }}
               run: |
-                  git clone https://github.com/bitwarden/android.git
+                  set -euo pipefail
 
-            - name: Get Latest Andorid Tag
-              id: gen_vars
-              working-directory: android
-              run: |
-                  # Find all tags and sort by time
-                  git fetch --tags
-                  tags=$(git tag --sort=-creatordate)
-                  # Find "android" tag
-                  latest_android_tag=""
-                  for tag in $tags; do
-                      if [[ $tag == *"bwpm"* ]]; then
-                          latest_android_tag=$tag
-                          break
-                      fi
-                  done
+                  # Releases are returned newest first. Restrict to published
+                  # (non-prerelease) entries in the Password Manager release line.
+                  TAG=$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=100" \
+                    | jq -r --arg suffix "$TAG_SUFFIX" \
+                      '[.[] | select(.prerelease == false) | select(.tag_name | endswith($suffix))]
+                       | .[0].tag_name // ""')
 
-                  echo "latest_android_tag=$latest_android_tag" >> $GITHUB_OUTPUT
-                  echo "latest_android_tag=$latest_android_tag"
+                  if [[ -z "$TAG" ]]; then
+                      echo "::warning::No upstream release ending in ${TAG_SUFFIX} was found"
+                      echo "tag=" >> "$GITHUB_OUTPUT"
+                      echo "should_build=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  echo "Latest upstream tag: $TAG"
 
-    build-source:
-        name: Build andorid
-        runs-on: ubuntu-22.04
+                  # Empty means no release exists yet. "draft" means a previous run
+                  # uploaded assets but never published them. "published" is the
+                  # normal done state and is skipped unless a rebuild is forced.
+                  EXISTING=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft \
+                    --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || true)
+
+                  if [[ "$EXISTING" == "published" && "$FORCE" != "true" ]]; then
+                      echo "Release ${TAG} already exists, nothing to do."
+                      echo "state=published" >> "$GITHUB_OUTPUT"
+                      echo "should_build=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "Building ${TAG} (existing release: ${EXISTING:-none}, force: ${FORCE})."
+                      echo "state=${EXISTING:-none}" >> "$GITHUB_OUTPUT"
+                      echo "should_build=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+                  echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+    build:
+        name: Build Android
+        runs-on: ubuntu-24.04
         needs:
-            - setup
+            - detect
+        if: needs.detect.outputs.should_build == 'true'
         env:
-            _LATEST_ANDROID_TAG: ${{ needs.setup.outputs.latest_android_tag }}
+            _LATEST_ANDROID_TAG: ${{ needs.detect.outputs.tag }}
             JAVA_VERSION: 21
+            # Comma separated list of ABIs to package; consumed by
+            # patches/android/abi-filter.patch via ORG_GRADLE_PROJECT_abiFilters.
+            # The build verifies the APK against this same value.
+            ABI_FILTERS: "arm64-v8a"
+            ORG_GRADLE_PROJECT_abiFilters: "arm64-v8a"
         steps:
             - name: Check out repo
-              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - name: Clone real repo
+            - name: Clone real repo at tag
               run: |
-                  git clone https://github.com/bitwarden/android.git
-            
-            - name: Setup repo
-              working-directory: android
-              run: |
-                  git fetch --tags
-                  echo "Checking out ${{ env._LATEST_ANDROID_TAG }}"
-                  git checkout ${{ env._LATEST_ANDROID_TAG }}
-            
+                  git clone --depth 1 \
+                    --branch "${{ env._LATEST_ANDROID_TAG }}" \
+                    "https://github.com/${UPSTREAM_REPO}.git" android
+                  echo "Checked out ${{ env._LATEST_ANDROID_TAG }}"
+
             - name: Validate Gradle wrapper
-              uses: gradle/actions/wrapper-validation@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0
+              uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
             - name: Cache Gradle files
-              uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                 path: |
                   ~/.gradle/caches
@@ -90,22 +121,22 @@ jobs:
                   ${{ runner.os }}-gradle-v2-
 
             - name: Cache build output
-              uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                 path: |
                   ${{ github.workspace }}/build-cache
                 key: ${{ runner.os }}-build-cache-${{ github.sha }}
                 restore-keys: |
-                  ${{ runner.os }}-build-
+                  ${{ runner.os }}-build-cache-
 
             - name: Configure JDK
-              uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v5.0.0
+              uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
               with:
                 distribution: "temurin"
                 java-version: ${{ env.JAVA_VERSION }}
 
             - name: Configure Ruby
-              uses: ruby/setup-ruby@44511735964dcb71245e7e55f72539531f7bc0eb # v1.257.0
+              uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
               with:
                 bundler-cache: true
                 ruby-version: '3.4.2'
@@ -121,49 +152,145 @@ jobs:
               working-directory: android
               run: |
                 TAG_NAME="${{ env._LATEST_ANDROID_TAG }}"
-                
+
                 VERSION_NAME="${TAG_NAME#v}"
                 VERSION_NAME="${VERSION_NAME%-bwpm}"
-                
+
                 VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
-                
+
                 echo "Setting Version: $VERSION_NAME ($VERSION_CODE)"
-                
+
                 bundle exec fastlane setBuildVersionInfo \
                   versionCode:$VERSION_CODE \
                   versionName:$VERSION_NAME
 
-            - name: Apply internal patch
+            - name: Apply premium patch
               working-directory: android
               run: |
-                  cp ../patches/android/hasPremium.patch .
-                  git apply hasPremium.patch -v
+                git apply ../patches/android/hasPremium.patch -v
+
+            - name: Apply ABI filter patch
+              working-directory: android
+              run: |
+                git apply ../patches/android/abi-filter.patch -v
 
             - name: Generate release Play Store APK
               working-directory: android
               env:
                 KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
                 KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+                SIGN_KEYSTORE_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+                GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+                # settings.gradle.kts reads System.getenv("GITHUB_TOKEN") to authenticate
+                # against maven.pkg.github.com; renaming this breaks dependency resolution.
                 GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
-                echo ${{ secrets.SIGN_KEYSTORE_BASE64 }} | base64 -d > ./keystores/leamocc.jks
-                mkdir ./app/src/standardRelease
-                echo ${{ secrets.GOOGLE_SERVICES_JSON }} | base64 -d > ./app/src/standardRelease/google-services.json
+                set -euo pipefail
+
+                # Fail loudly when a secret is missing instead of letting Gradle report a
+                # confusing "Malformed root json" further down the build.
+                missing=0
+                for name in SIGN_KEYSTORE_BASE64 KEYSTORE_PASSWORD GOOGLE_SERVICES_JSON; do
+                  if [[ -z "${!name:-}" ]]; then
+                    echo "::error::Secret ${name} is empty or not set"
+                    missing=1
+                  fi
+                done
+                if [[ "$missing" -ne 0 ]]; then
+                  exit 1
+                fi
+
+                mkdir -p ./keystores ./app/src/standardRelease
+
+                printf '%s' "$SIGN_KEYSTORE_BASE64" | base64 -d > ./keystores/krtl.jks
+                if [[ ! -s ./keystores/krtl.jks ]]; then
+                  echo "::error::Decoded keystore is empty; check SIGN_KEYSTORE_BASE64"
+                  exit 1
+                fi
+
+                # Pick the signing alias from the keystore instead of hardcoding one,
+                # so re-keying the keystore does not require a workflow edit.
+                ALIASES=$(keytool -list -keystore ./keystores/krtl.jks \
+                  -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+                  | sed -n 's/^\([^,]*\),.*/\1/p' | tr -d ' ')
+
+                if [[ -z "$ALIASES" ]]; then
+                  echo "::error::Cannot read any alias; KEYSTORE_PASSWORD is wrong or the keystore is malformed"
+                  exit 1
+                fi
+                echo "Keystore aliases: $(echo $ALIASES | tr '\n' ' ')"
+                alias_count=$(echo "$ALIASES" | wc -l)
+                if [[ "$alias_count" -ne 1 ]]; then
+                  echo "::error::Expected exactly one alias, found ${alias_count}: $(echo $ALIASES | tr '\n' ' ')"
+                  exit 1
+                fi
+                KEY_ALIAS="$ALIASES"
+                echo "Using signing alias: ${KEY_ALIAS}"
+
+                printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > ./app/src/standardRelease/google-services.json
+                if ! jq -e . ./app/src/standardRelease/google-services.json > /dev/null 2>&1; then
+                  echo "::error::Decoded google-services.json is not valid JSON; check GOOGLE_SERVICES_JSON"
+                  exit 1
+                fi
+
                 bundle exec fastlane assemblePlayStoreReleaseApk \
-                storeFile:leamocc.jks \
-                storePassword:"${{ env.KEYSTORE_PASSWORD }}" \
-                keyAlias:key0 \
-                keyPassword:"${{ env.KEY_PASSWORD }}"
+                storeFile:krtl.jks \
+                storePassword:"$KEYSTORE_PASSWORD" \
+                keyAlias:"$KEY_ALIAS" \
+                keyPassword:"$KEY_PASSWORD"
+
+            - name: Verify packaged ABIs
+              working-directory: android
+              run: |
+                  APK="app/build/outputs/apk/standard/release/com.x8bit.bitwarden.apk"
+                  ACTUAL=$(unzip -Z1 "$APK" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u)
+                  # Compare against the same comma separated value the build was given.
+                  EXPECTED=$(echo "$ABI_FILTERS" | tr ',' '\n' | tr -d ' ' | grep -v '^$' | sort -u)
+
+                  echo "Packaged ABIs in $APK:"
+                  echo "$ACTUAL" | sed 's/^/  - /'
+                  echo "Requested ABIs: $(echo $EXPECTED | tr '\n' ' ')"
+
+                  if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+                      echo "::error::Packaged ABIs do not match the requested ABI_FILTERS"
+                      exit 1
+                  fi
+                  echo "Packaged ABIs match ABI_FILTERS."
 
             - name: Create release
-              uses: ncipollo/release-action@2c591bcc8ecdcd2db72b97d6147f871fcd833ba5 # v1.14.0
-              continue-on-error: true
-              with:
-                  artifacts: "android/app/build/outputs/apk/standard/release/*.apk"
-                  tag: "${{ env._LATEST_ANDROID_TAG }}"
-                  name: "${{ env._LATEST_ANDROID_TAG }}"
-                  body: "${{ env._LATEST_ANDROID_TAG }} [Original Changelog](https://github.com/bitwarden/android/releases/tag/${{ env._LATEST_ANDROID_TAG }})"
-                  token: ${{ secrets.GITHUB_TOKEN }}
-                  draft: false
-                  allowUpdates: false
-                  makeLatest: true
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TAG: ${{ needs.detect.outputs.tag }}
+                  STATE: ${{ needs.detect.outputs.state }}
+              run: |
+                  set -euo pipefail
+
+                  # Publishing happens last, after every asset is attached. That
+                  # keeps a failed upload from leaving a release behind without
+                  # its files, and it is also the only order that works if the
+                  # repository ever turns immutable releases back on.
+
+                  # A previous release (leftover draft, or a published one when a
+                  # rebuild is forced) is removed together with its tag so the
+                  # rebuild starts from a clean ref.
+                  if [[ "$STATE" != "none" ]]; then
+                      echo "Removing the existing release and tag for ${TAG}"
+                      gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
+                  fi
+
+                  # 1) Create the draft and attach the APK(s) to it.
+                  shopt -s nullglob
+                  APKS=(android/app/build/outputs/apk/standard/release/*.apk)
+                  if [[ ${#APKS[@]} -eq 0 ]]; then
+                      echo "::error::No APK found in android/app/build/outputs/apk/standard/release/"
+                      exit 1
+                  fi
+                  gh release create "$TAG" \
+                    --repo "$GITHUB_REPOSITORY" \
+                    --draft \
+                    --title "$TAG" \
+                    --notes "$TAG [Original Changelog](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG})" \
+                    "${APKS[@]}"
+
+                  # 2) Publish only once the assets are in place.
+                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

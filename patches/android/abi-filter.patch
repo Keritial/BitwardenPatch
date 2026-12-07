@@ -1,0 +1,20 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index b82ed0651..dd299335c 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -70,6 +70,15 @@ configure<ApplicationExtension> {
+         versionCode = libs.versions.appVersionCode.get().toInt()
+         versionName = libs.versions.appVersionName.get()
+ 
++        // Restrict packaged native libraries. Defaults to arm64-v8a only; override with
++        // -PabiFilters=arm64-v8a,armeabi-v7a to build additional ABIs.
++        ndk {
++            abiFilters += (project.providers.gradleProperty("abiFilters").orNull ?: "arm64-v8a")
++                .split(",")
++                .map { it.trim() }
++                .filter { it.isNotEmpty() }
++        }
++
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+ 
+         buildConfigField(

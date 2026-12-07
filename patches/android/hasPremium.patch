@@ -1,27 +1,30 @@
 diff --git a/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/GetTokenResponseExtensions.kt b/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/GetTokenResponseExtensions.kt
-index 90b1ce120..d44642099 100644
+index 1a233d891..fc193301f 100644
 --- a/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/GetTokenResponseExtensions.kt
 +++ b/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/GetTokenResponseExtensions.kt
-@@ -31,7 +31,7 @@ fun GetTokenResponseJson.Success.toUserState(
+@@ -32,8 +32,8 @@ fun GetTokenResponseJson.Success.toUserState(
              stamp = null,
              organizationId = null,
              avatarColorHex = null,
--            hasPremium = jwtTokenData.hasPremium,
-+            hasPremium = true,
-             forcePasswordResetReason = this.toForcePasswordResetReason(),
-             kdfType = this.kdfType,
-             kdfIterations = this.kdfIterations,
+-            hasPremiumPersonally = jwtTokenData.hasPremium,
+-            hasPremiumFromOrganization = null,
++            hasPremiumPersonally = true,
++            hasPremiumFromOrganization = true,
+             forcePasswordResetReason = this.toForcePasswordResetReason(
+                 passwordPassesPolicy = passwordPassesPolicy,
+             ),
 diff --git a/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/UserStateJsonExtensions.kt b/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/UserStateJsonExtensions.kt
-index f036bcc0a..85000fe17 100644
+index e9b546e96..c50369f09 100644
 --- a/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/UserStateJsonExtensions.kt
 +++ b/app/src/main/kotlin/com/x8bit/bitwarden/data/auth/repository/util/UserStateJsonExtensions.kt
-@@ -166,7 +166,7 @@ fun UserStateJson.toUserState(
-                         .settings
-                         .environmentUrlData
-                         .toEnvironmentUrlsOrDefault(),
--                    isPremium = profile.hasPremium == true,
-+                    isPremium = true,
-                     isLoggedIn = userAccountTokens
-                         .find { it.userId == userId }
-                         ?.isLoggedIn == true,
----
+@@ -68,8 +68,8 @@ fun UserStateJson.toUpdatedUserStateJson(
+         forcePasswordResetReason = forcePasswordResetReason,
+         avatarColorHex = syncProfile.avatarColor,
+         stamp = syncProfile.securityStamp,
+-        hasPremiumPersonally = syncProfile.isPremium,
+-        hasPremiumFromOrganization = syncProfile.isPremiumFromOrganization,
++        hasPremiumPersonally = true,
++        hasPremiumFromOrganization = true,
+         isTwoFactorEnabled = syncProfile.isTwoFactorEnabled,
+         creationDate = syncProfile.creationDate,
+         userDecryptionOptions = userDecryptionOptions,
