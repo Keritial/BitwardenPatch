@@ -1,20 +1,18 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index b82ed0651..dd299335c 100644
+index e489185..473372d 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -70,6 +70,15 @@ configure<ApplicationExtension> {
-         versionCode = libs.versions.appVersionCode.get().toInt()
-         versionName = libs.versions.appVersionName.get()
+@@ -61,6 +61,13 @@ configure<ApplicationExtension> {
  
-+        // Restrict packaged native libraries. Defaults to arm64-v8a only; override with
-+        // -PabiFilters=arm64-v8a,armeabi-v7a to build additional ABIs.
+     defaultConfig {
+         applicationId = "com.x8bit.bitwarden"
++
 +        ndk {
 +            abiFilters += (project.providers.gradleProperty("abiFilters").orNull ?: "arm64-v8a")
 +                .split(",")
 +                .map { it.trim() }
 +                .filter { it.isNotEmpty() }
 +        }
-+
-         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
- 
-         buildConfigField(
+         minSdk {
+             version = release(libs.versions.minSdk.get().toInt())
+         }
